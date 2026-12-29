@@ -1,0 +1,57 @@
+# Builds every target reproducibly and checks it against SHA256SUMS.
+# A v* tag publishes the files as a release.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      # actions/checkout v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Test
+        run: go test ./...
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir dist
+          for target in amd64 arm64 386 arm; do
+            name="$target"; [ "$target" = arm ] && name=armv7
+            GOOS=linux GOARCH="$target" GOARM=7 \
+              go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o "dist/nebula-soar-linux-$name" .
+          done
+          for target in amd64 386; do
+            GOOS=windows GOARCH="$target" \
+              go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o "dist/nebula-soar-windows-$target.exe" .
+          done
+          cd dist && sha256sum nebula-soar-* | tee SHA256SUMS
+          cp ../LICENSE-soar .
+      - name: Digests match SHA256SUMS
+        run: cd dist && sha256sum -c ../SHA256SUMS && cmp SHA256SUMS ../SHA256SUMS
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --verify-tag \
+              --title "Soar bridge ${GITHUB_REF_NAME#v}" \
+              --notes "Builds for Linux and Windows. Checksums are in SHA256SUMS."
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
